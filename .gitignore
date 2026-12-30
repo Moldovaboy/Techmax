@@ -24,8 +24,9 @@ staticfiles
 venv/
 env/
 ENV/
+.env
+.env.*
 pip-wheel-metadata/
-.python-version
 
 # IDE / editor
 .vscode/
