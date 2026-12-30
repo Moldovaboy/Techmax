@@ -1,13 +1,18 @@
 from django.shortcuts import render, redirect
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from . models import *
 from django.http import JsonResponse
 import json
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.forms import UserCreationForm
+from . forms import EigeneUserCreationForm
+import uuid
+from django.utils.safestring import mark_safe
+
 
 # Create your views here.
-
 def shop(request):
     artikels = Artikel.objects.all()
     ctx = {'artikels': artikels}
@@ -48,8 +53,10 @@ def artikelBackend(request):
 
      if action == 'bestellen':
           bestellteArtikel.menge = (bestellteArtikel.menge +1)
+          messages.info(request, "Artikel wurde zum Warenkorb hinzugefügt.")
      elif action == 'entfernen':
           bestellteArtikel.menge = (bestellteArtikel.menge -1)
+          messages.info(request, "Artikel wurde aus dem Warenkorb entfernt.")
 
      bestellteArtikel.save()
 
@@ -71,7 +78,7 @@ def loginSeite(request):
                return redirect('shop')
           else:
                messages.error(request, 'Benutzername oder Passwort nicht korrekt.')
-     return render(request, 'shop/login.html', {'seite': 'login'})
+     return render(request, 'shop/login.html', {'seite': seite})
 
 def logoutBenutzer(request):
     logout(request)
@@ -79,10 +86,10 @@ def logoutBenutzer(request):
 
 def regBenutzer(request):
     seite = 'reg'
-    form = UserCreationForm
+    form = EigeneUserCreationForm
 
     if request.method == 'POST':
-        form = UserCreationForm(request.POST)
+        form = EigeneUserCreationForm(request.POST)
         if form.is_valid():
            benutzer = form.save(commit=False)
            benutzer.save()
@@ -99,3 +106,56 @@ def regBenutzer(request):
 
     ctx = {'form': form, 'seite': seite}
     return render(request, 'shop/login.html', ctx)
+
+def bestellen(request):
+     if request.method != 'POST':
+          return JsonResponse({'error': 'POST erforderlich.'}, status=405)
+
+     if not request.user.is_authenticated:
+          return JsonResponse({'error': 'Bitte melden Sie sich an.'}, status=401)
+
+     try:
+          kunde = request.user.kunde
+     except Kunde.DoesNotExist:
+          return JsonResponse({'error': 'Für dieses Konto wurde kein Kundenprofil gefunden.'}, status=400)
+
+     daten = json.loads(request.body)
+     with transaction.atomic():
+          bestellung, created = Bestellung.objects.get_or_create(kunde=kunde, erledigt=False)
+          bestellung.erledigt = True
+          bestellung.save()
+
+          Adresse.objects.create(
+               kunde=kunde,
+               bestellung=bestellung,
+               adresse=daten['lieferadresse']['adresse'],
+               plz=daten['lieferadresse']['plz'],
+               stadt=daten['lieferadresse']['stadt'],
+               land=daten['lieferadresse']['land'],
+          )
+
+     auftragsUrl = str(bestellung.auftrags_id)
+     messages.success(request, mark_safe("Vielen Dank für Ihre <a href='/bestellung/" +auftragsUrl+"'>Bestellung: "+auftragsUrl+"</a>"))
+     return JsonResponse({
+          'message': 'Bestellung erfolgreich',
+          'auftrags_id': auftragsUrl,
+     })
+
+
+@login_required(login_url='login')
+def bestellung(request, id):
+     bestellung = Bestellung.objects.get(auftrags_id=id)
+     
+     if bestellung and str(request.user) == str(bestellung.kunde):
+          bestellung = Bestellung.objects.get(auftrags_id=id)
+          artikels = bestellung.bestellteartikel_set.all()
+          ctx = {'artikels': artikels, 'bestellung': bestellung}
+          return render(request, 'shop/bestellung.html', ctx)
+     else:
+           return redirect ('shop') 
+
+def fehler404(request, exception):
+     return render(request, 'shop/404.html')
+
+
+     
